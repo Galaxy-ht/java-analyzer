@@ -1,6 +1,6 @@
 # Features
 
-What the server does today, by area. See [limitations.md](limitations.md) for what it does not.
+See [Known limitations](limitations.md) for the boundaries of the analysis.
 
 ## Language
 
@@ -13,6 +13,9 @@ in patterns, `instanceof` and `switch` as a preview feature.
 Go to definition / declaration / type definition / implementation, find references, document highlights, workspace symbols (also dependency and JDK types, matched by CamelCase abbreviations such as `CHM`), call hierarchy, type hierarchy; implementations and subtypes include local and anonymous classes (`new Runnable() {…}`, also with a diamond: `new Comparator<>() {…}`) and enum constant bodies, and rename updates their overrides; names in Javadoc (`{@link Foo#bar(int)}`, `{@linkplain}`, `{@value}`, `@see`, `@throws`, `@param`) resolve for go to definition, hover, highlights and references, and are updated by rename
 
 ## Completion
+
+Annotation arguments complete unused element names and use the selected element's declared
+type to rank values. For an unnamed argument, completion uses the `value` element's type.
 
 Members, locals, static members, types (auto-import for types not yet imported), keywords, snippets and context-aware templates (`soutv` / `soutp` / `soutm` print the nearest variable, the method parameters or the method name; `iter` / `itar` / `ritar` loop over the nearest iterable or array with the element type and name filled in; `souf`, `thr`, `psfs` …), postfix templates (`.var` `.if` `.else` `.for` `.iter` `.itar` `.fori` `.forr` `.nn` `.inst` `.reqnonnull` `.synchronized` `.assert` `.arg` `.format` `.stream` `.opt` `.switch` `.try` `.serr` …), override stubs, Javadoc tags; by expected type: implementations after `new` (`List` → `ArrayList`, workspace implementations, those declared in the current file first; an interface or abstract class becomes an anonymous class with stubs for its abstract methods, type arguments taken from the expected type), lambda templates for functional interfaces, annotations filtered by their `@Target`; inside Javadoc: types after `{@link}` / `@see` / `@throws`, members after `#`, parameter types inside `{@link #foo(…)}` (whole overload signatures first), parameter and type parameter names after `@param` and block / inline tags, constants of the expected type (`TimeUnit.SECONDS`, `BigDecimal.ZERO`); ranked by expected type, scope distance and in-file usage frequency
 
