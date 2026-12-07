@@ -720,7 +720,7 @@ fn implement_methods(ctx: &AssistCtx<'_>, out: &mut Vec<Assist>) {
     let Some(data) = class_data(db, class) else {
         return;
     };
-    if data.is_interface() || data.flags.is_abstract() {
+    if data.is_interface() {
         return;
     }
     let mut members: Vec<Vec<String>> = Vec::new();
@@ -793,13 +793,20 @@ fn implement_methods(ctx: &AssistCtx<'_>, out: &mut Vec<Assist>) {
     let Some(edit) = ctx.insert_members(&decl, &members) else {
         return;
     };
+    // 抽象类不必实现它们：不作为修复（灯泡）提供，只在 Generate / Implement Methods 里出现，
+    // 和 IDEA 一样
+    let kind = if data.flags.is_abstract() {
+        AssistKind::Generate
+    } else {
+        AssistKind::QuickFix
+    };
     out.push(ctx.assist(
         "implement_methods",
         base_db::tr!(
             "实现 {count} 个抽象方法",
             "Implement {count} abstract method(s)"
         ),
-        AssistKind::QuickFix,
+        kind,
         vec![edit],
     ));
 }
