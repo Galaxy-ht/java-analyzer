@@ -738,8 +738,9 @@ fn unresolved_types(view: &View<'_>, out: &mut Vec<Diagnostic>) {
         }
         let on_demand = hir::on_demand_import_candidates(db, file, &name);
         // 外围各层类的继承链必须完整，否则名字可能是没解析出来的父类型的成员类型。
-        // 类头里的歧义本身可能使继承链不完整，但类自己的成员类型在头部不参与解析。
-        let mut enclosing = if on_demand.len() > 1 && scope.in_class_header {
+        // 类自己的成员类型在类头里不参与解析，所以类头里的名字从外层类查起：否则类头里
+        // 解析不了的父类型（`implements Missing`）让自己的继承链不完整，从而永远不报。
+        let mut enclosing = if scope.in_class_header {
             scope.class.and_then(|class| hir::outer_class(db, class))
         } else {
             scope.class
