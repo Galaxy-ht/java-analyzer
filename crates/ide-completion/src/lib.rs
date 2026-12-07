@@ -178,6 +178,7 @@ pub fn completions(
             if *value_expr {
                 // `@Foo(CONST)`：第一个参数也可以直接是 `value` 的值
                 prefix_dependent = true;
+                smart::constants_of_expected(&mut acc, &ctx);
                 completions::complete_expr(&mut acc, &ctx, None);
                 extras::expr_keywords(&mut acc, &ctx, false);
             }

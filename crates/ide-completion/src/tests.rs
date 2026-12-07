@@ -640,3 +640,35 @@ fn annotation_arg_element_names() {
     let items = at("    @Tx(rea$0 = true)\n");
     assert_eq!(find(&items, "readOnly").insert_text, "readOnly");
 }
+
+/// 注解元素的值按元素的类型推荐：枚举常量排在前面，数组元素取组件类型。
+#[test]
+fn annotation_arg_values_follow_element_type() {
+    let decl = "enum Prop { REQUIRED, NEVER }\n@interface Tx { Prop propagation() default Prop.REQUIRED; Prop[] allowed() default {}; }\n@interface Only { Prop value(); }\n";
+    let at = |body: &str| {
+        complete(&format!(
+            "{decl}class Main {{\n    Prop field;\n    int count() {{ return 0; }}\n{body}    public void f() {{}}\n}}\n"
+        ))
+    };
+    for body in [
+        "    @Tx(propagation = $0)\n",
+        "    @Tx(allowed = {$0})\n",
+        "    @Tx(allowed = {Prop.NEVER, $0})\n",
+    ] {
+        let items = at(body);
+        let shown = labels(&items);
+        let mut first: Vec<&str> = shown[..2].to_vec();
+        first.sort();
+        assert_eq!(first, ["Prop.NEVER", "Prop.REQUIRED"], "{body}: {shown:?}");
+        let field = shown.iter().position(|l| *l == "field").expect("field");
+        let count = shown.iter().position(|l| *l == "count").expect("count");
+        assert!(field < count, "类型对得上的排前面 {body}: {shown:?}");
+    }
+    // 第一个参数直接写 `value` 的值：元素名在前，接着是 `value` 类型的常量
+    let items = at("    @Only($0)\n");
+    let shown = labels(&items);
+    assert_eq!(shown[0], "value", "{shown:?}");
+    let mut next: Vec<&str> = shown[1..3].to_vec();
+    next.sort();
+    assert_eq!(next, ["Prop.NEVER", "Prop.REQUIRED"], "{shown:?}");
+}
