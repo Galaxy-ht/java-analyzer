@@ -905,6 +905,19 @@ struct Resolver {
     relocations: FxHashMap<(Coord, String), (Coord, String)>,
 }
 
+/// 时间戳快照版本（`1.0-20240101.120000-3`）的基础版本 `1.0-SNAPSHOT`；别的版本返回 `None`。
+fn snapshot_base_version(version: &str) -> Option<String> {
+    let (rest, build) = version.rsplit_once('-')?;
+    let (base, stamp) = rest.rsplit_once('-')?;
+    let (date, time) = stamp.split_once('.')?;
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(date, 8)
+        && digits(time, 6)
+        && !build.is_empty()
+        && build.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| format!("{base}-SNAPSHOT"))
+}
+
 impl Resolver {
     /// 依赖声明里的版本。区间（`[1.0,2.0)`）和 Maven 一样取落在区间里的最高版本，候选只看本地仓库里的
     /// 版本目录（不读 `maven-metadata*.xml`）：优先取目录里有依赖要用的文件 `{artifact}-{v}{suffix}`
@@ -1043,11 +1056,13 @@ impl Resolver {
         highest_with(suffix).or_else(|| (suffix != ".pom").then(|| highest_with(".pom")).flatten())
     }
 
+    /// 版本目录。时间戳快照（`1.0-20240101.120000-3`，依赖里直接写了某一次发布）和 Maven 一样放在
+    /// 基础版本的目录（`1.0-SNAPSHOT/`）里，文件名仍带时间戳。
     fn artifact_dir(&self, group: &str, artifact: &str, version: &str) -> PathBuf {
         self.repo
             .join(group.replace('.', "/"))
             .join(artifact)
-            .join(version)
+            .join(snapshot_base_version(version).as_deref().unwrap_or(version))
     }
 
     fn repo_pom(&self, group: &str, artifact: &str, version: &str) -> PathBuf {
@@ -4147,6 +4162,37 @@ The following files have been resolved:\n\
         );
         assert_eq!(libs, ["h:new:1"]);
         assert!(resolver.messages.is_empty(), "{:?}", resolver.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 依赖直接写了时间戳快照版本：构件在基础版本 `-SNAPSHOT` 的目录里，文件名带时间戳。
+    #[test]
+    fn timestamped_snapshot_lives_in_the_base_version_directory() {
+        let dir = temp_dir("timestamped-snapshot");
+        let repo = dir.join("repo");
+        let version = "21-20261109.075827-4";
+        let base = repo.join("g/auth/21-SNAPSHOT");
+        write(
+            &base.join(format!("auth-{version}.pom")),
+            &format!("<project><groupId>g</groupId><artifactId>auth</artifactId><version>{version}</version></project>"),
+        );
+        write(&base.join(format!("auth-{version}.jar")), "");
+        let (libs, resolver) = resolve_root(
+            &dir,
+            repo,
+            &format!(
+                "<dependencies><dependency><groupId>g</groupId><artifactId>auth</artifactId>\
+                 <version>{version}</version></dependency></dependencies>"
+            ),
+        );
+        assert_eq!(libs, [format!("g:auth:{version}")]);
+        assert!(resolver.messages.is_empty(), "{:?}", resolver.messages);
+        assert_eq!(snapshot_base_version("1.0-SNAPSHOT"), None);
+        assert_eq!(snapshot_base_version("1.0-20240101.120000"), None);
+        assert_eq!(
+            snapshot_base_version("2.1.0-rc-20240101.120000-12").as_deref(),
+            Some("2.1.0-rc-SNAPSHOT")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
