@@ -122,8 +122,13 @@ pub(crate) enum ContextKind {
         /// 位于 `case` 标签里时，被 switch 的表达式的类型
         switch_scrutinee: Option<Ty>,
     },
+    /// `@Foo(|)`、`@Foo(a = 1, |)`、`@Foo(na|me = 1)`：注解的元素名
     AnnotationArg {
         annotation: ClassId,
+        /// 其他参数已经写了的元素
+        used: Vec<SmolStr>,
+        /// 光标处也可以直接写 `value` 的值（`@Foo(CONST)`），表达式候选也要给
+        value_expr: bool,
     },
     /// 文档注释里的 `@tag`；`inline` 表示 `{@tag}` 形式
     JavadocTag {
@@ -547,6 +552,9 @@ impl<'a> CompletionContext<'a> {
                 }
             }
             SyntaxKind::NAME_EXPR => {
+                if let Some(kind) = self.annotation_value_context(&parent) {
+                    return Some(kind);
+                }
                 self.expected_ty = self.expected_type_of(&parent);
                 Some(self.expr_context(&parent))
             }
@@ -700,16 +708,66 @@ impl<'a> CompletionContext<'a> {
                     _ => None,
                 }
             }
+            // `@Foo(na|me = 1)`
             SyntaxKind::ANNOTATION_ARG => {
-                let annotation = parent.ancestors().find_map(ast::Annotation::cast)?;
-                let segments = annotation.name()?.segments();
-                match hir::resolve_type_path(self.db, &self.scope, &segments)? {
-                    TypeNs::Class(class) => Some(ContextKind::AnnotationArg { annotation: class }),
-                    TypeNs::TypeParam(_) => None,
-                }
+                let arg = ast::AnnotationArg::cast(parent)?;
+                let (annotation, used) = self.annotation_of_arg(&arg)?;
+                Some(ContextKind::AnnotationArg {
+                    annotation,
+                    used,
+                    value_expr: false,
+                })
             }
             _ => None,
         }
+    }
+
+    /// 注解参数里只有一个名字、前面没有 `name =`（`@Foo(|)`、`@Foo(a = 1, re|)`）：这里写的
+    /// 多半是元素名。只有第一个参数还能是 `value` 的值本身（`@Foo(CONST)`）。
+    fn annotation_value_context(&self, name_expr: &SyntaxNode) -> Option<ContextKind> {
+        let arg = ast::AnnotationArg::cast(name_expr.parent()?)?;
+        if arg.name_ref().is_some() {
+            return None;
+        }
+        let (annotation, used) = self.annotation_of_arg(&arg)?;
+        let first = arg
+            .syntax()
+            .parent()
+            .and_then(ast::AnnotationArgList::cast)
+            .and_then(|list| list.args().next())
+            .is_some_and(|it| it == arg);
+        let has_value = class_data(self.db, annotation).is_some_and(|data| {
+            data.methods
+                .iter()
+                .any(|m| m.name == "value" && m.params.is_empty() && !m.is_constructor)
+        });
+        Some(ContextKind::AnnotationArg {
+            annotation,
+            used,
+            value_expr: first && has_value,
+        })
+    }
+
+    /// 参数所在注解解析到的类，以及其他参数已经写了的元素名（不带名字的算 `value`）。
+    fn annotation_of_arg(&self, arg: &ast::AnnotationArg) -> Option<(ClassId, Vec<SmolStr>)> {
+        let annotation = arg.syntax().ancestors().find_map(ast::Annotation::cast)?;
+        let segments = annotation.name()?.segments();
+        let TypeNs::Class(class) = hir::resolve_type_path(self.db, &self.scope, &segments)? else {
+            return None;
+        };
+        let used = annotation
+            .arg_list()
+            .map(|list| {
+                list.args()
+                    .filter(|other| other != arg)
+                    .map(|other| match other.name_ref() {
+                        Some(name) => name.text(),
+                        None => SmolStr::new_static("value"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((class, used))
     }
 
     fn dot_context(

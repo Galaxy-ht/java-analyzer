@@ -592,3 +592,51 @@ class Main {
     let alpine = items.iter().position(|i| i.label == "alpine").unwrap();
     assert!(alpine < alpha);
 }
+
+/// 注解参数位置补元素名（`@Transactional(|` 要给 `rollbackFor`，不是类里的方法）。
+#[test]
+fn annotation_arg_element_names() {
+    let decl = "@interface Tx { boolean readOnly() default false; Class<?>[] rollbackFor() default {}; String value() default \"\"; }\n@interface NoValue { int timeout() default 0; }\n";
+    let at = |body: &str| {
+        complete(&format!(
+            "{decl}class Main {{\n    java.util.List<String> list() {{ return null; }}\n{body}    public void f() {{}}\n}}\n"
+        ))
+    };
+
+    // 括号闭合和没闭合都一样：元素名排在最前，带 `value` 的注解也给表达式候选
+    for body in ["    @Tx($0)\n", "    @Tx($0\n"] {
+        let items = at(body);
+        let shown = labels(&items);
+        let mut first: Vec<&str> = shown[..3].to_vec();
+        first.sort();
+        assert_eq!(first, ["readOnly", "rollbackFor", "value"], "{shown:?}");
+        assert!(shown.contains(&"list"), "{shown:?}");
+        assert_eq!(find(&items, "rollbackFor").insert_text, "rollbackFor = ");
+    }
+
+    // 带前缀
+    let items = at("    @Tx(read$0\n");
+    assert_eq!(
+        labels(&items).first(),
+        Some(&"readOnly"),
+        "{:?}",
+        labels(&items)
+    );
+
+    // 第二个参数只能是 `name = value`：不给表达式，已经写过的元素不再给
+    let items = at("    @Tx(readOnly = true, $0)\n");
+    let shown = labels(&items);
+    assert!(shown.contains(&"rollbackFor"), "{shown:?}");
+    assert!(
+        !shown.contains(&"readOnly") && !shown.contains(&"list"),
+        "{shown:?}"
+    );
+
+    // 没有 `value` 元素的注解，第一个参数也只能是 `name = value`
+    let items = at("    @NoValue($0)\n");
+    assert_eq!(labels(&items), ["timeout"]);
+
+    // 改已有的名字：后面已经有 `=`，不再插一遍
+    let items = at("    @Tx(rea$0 = true)\n");
+    assert_eq!(find(&items, "readOnly").insert_text, "readOnly");
+}
