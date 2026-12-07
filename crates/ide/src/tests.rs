@@ -1815,6 +1815,41 @@ fn assist_extract_variable() {
 }
 
 #[test]
+fn assist_extract_variable_from_a_whole_statement() {
+    // `holder.getNames();` on its own (also what the `.var` postfix template selects): the
+    // statement becomes the declaration.
+    let source = "import java.util.List;\nclass Main {\n    List<String> getNames() { return null; }\n    void f(Object o) {\n        Main holder = (Main) o;\n        holder.getNames();\n        new StringBuilder();\n    }\n}\n";
+    let text = assist_on_selection(source, "holder.getNames()", "extract_variable").unwrap();
+    assert!(
+        text.contains("        Main holder = (Main) o;\n        List<String> names = holder.getNames();\n        new StringBuilder();\n"),
+        "{text}"
+    );
+    let text = assist_on_selection(source, "new StringBuilder()", "extract_variable").unwrap();
+    assert!(
+        text.contains("        StringBuilder stringBuilder = new StringBuilder();\n"),
+        "{text}"
+    );
+
+    // A statement that is an assignment or an increment, or that is not in a block, has no value
+    // worth declaring or no place for the declaration.
+    for (body, needle) in [
+        ("int x = 0;\n        x = 1;", "x = 1"),
+        ("int x = 0;\n        x++;", "x++"),
+        ("if (o != null) toString();", "toString()"),
+    ] {
+        let source =
+            format!("class Main {{\n    void f(Object o) {{\n        {body}\n    }}\n}}\n");
+        assert!(
+            assist_on_selection(&source, needle, "extract_variable").is_none(),
+            "{body}"
+        );
+    }
+    // A void call has nothing to declare.
+    let source = "class Main {\n    void g() {}\n    void f() {\n        g();\n    }\n}\n";
+    assert!(assist_on_selection(source, "g()", "extract_variable").is_none());
+}
+
+#[test]
 fn inlay_hints_for_var_and_literal_arguments() {
     let fx = fixture(
         r#"
