@@ -1769,6 +1769,31 @@ fn assist_equals_hash_code_follows_language_level() {
 }
 
 #[test]
+fn assist_implement_methods_in_an_abstract_class_is_generate_not_a_fix() {
+    let source = "interface Listener<T> { void on(T value); boolean ready(); }\nabstract class Base imp$0lements Listener<String> {\n}\n";
+    let fx = fixture(source);
+    let (_, file_id, offset) = fx.position();
+    let range = crate::FileRange {
+        file_id,
+        range: TextRange::empty(offset),
+    };
+    let found = crate::assists::assists(&fx.db, range)
+        .into_iter()
+        .find(|a| a.id == "implement_methods")
+        .expect("an abstract class can implement its interfaces' methods");
+    assert_eq!(found.kind, crate::assists::AssistKind::Generate);
+    let text = assist(&fx, "implement_methods").unwrap();
+    assert!(
+        text.contains("    @Override\n    public void on(String value) {\n    }\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("    public boolean ready() {\n        return false;\n    }\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn assist_implement_methods_and_add_override() {
     let fx = fixture(
         "interface Shape { double area(); String name(); }\nclass Circle imp$0lements Shape {\n    public String name() { return \"c\"; }\n}\n",
