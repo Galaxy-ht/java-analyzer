@@ -1908,6 +1908,35 @@ fn assist_extract_variable_from_a_whole_statement() {
 }
 
 #[test]
+fn assist_assign_statement_at_caret_to_a_new_local() {
+    // Without a selection, a call or `new` statement under the caret (or right after its `;`)
+    // becomes a declaration.
+    for source in [
+        "class Main {\n    void f() {\n        System.currentTimeMillis();$0\n    }\n}\n",
+        "class Main {\n    void f() {\n        System.currentTi$0meMillis();\n    }\n}\n",
+    ] {
+        let fx = fixture(source);
+        let text = assist(&fx, "extract_variable").unwrap();
+        assert!(
+            text.contains("        long currentTimeMillis = System.currentTimeMillis();\n"),
+            "{text}"
+        );
+    }
+    // Assignments, void calls and statements outside a block are left alone.
+    for body in [
+        "int x = 0;\n        x = 1$0;",
+        "System.out.println()$0;",
+        "if (o != null) o.toString()$0;",
+        "o.toString();\n        $0",
+    ] {
+        let fx = fixture(&format!(
+            "class Main {{\n    void f(Object o) {{\n        {body}\n    }}\n}}\n"
+        ));
+        assert!(assist(&fx, "extract_variable").is_none(), "{body}");
+    }
+}
+
+#[test]
 fn inlay_hints_for_var_and_literal_arguments() {
     let fx = fixture(
         r#"
