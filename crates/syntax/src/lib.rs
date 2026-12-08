@@ -336,6 +336,33 @@ public final class Foo<T extends Comparable<T>> extends Base<T> implements Runna
     }
 
     #[test]
+    fn doc_comment_across_blank_line() {
+        // JDK sources (e.g. java.lang.String) put a blank line between the
+        // javadoc and the class declaration; the javadoc tool still attaches
+        // the comment to the declaration.
+        let node = check_ok(
+            r#"
+/**
+ * A string is a sequence of characters.
+ */
+
+public final class Str {
+}
+"#,
+        );
+        let class = CompilationUnit::cast(node)
+            .unwrap()
+            .type_decls()
+            .next()
+            .unwrap();
+        let doc = class.doc_comment().unwrap();
+        assert!(
+            doc.text().contains("A string is a sequence of characters."),
+            "javadoc did not attach to the class: {doc}"
+        );
+    }
+
+    #[test]
     fn statements_and_expressions() {
         check_ok(
             r#"
