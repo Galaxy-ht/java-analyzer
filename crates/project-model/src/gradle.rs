@@ -744,7 +744,8 @@ fn convert(projects: Vec<GradleProject>) -> GradleImport {
         projects
             .iter()
             .zip(&project_ids)
-            .find(|(p, _)| path.starts_with(&p.build_dir))
+            .filter(|(p, _)| path.starts_with(&p.build_dir))
+            .max_by_key(|(p, _)| p.build_dir.components().count())
             .map(|(_, id)| *id)
     };
 
@@ -784,7 +785,7 @@ fn convert(projects: Vec<GradleProject>) -> GradleImport {
             let scope = if is_test { Scope::Test } else { Scope::Compile };
             for entry in &set.classpath {
                 // 本工程自己的输出目录（test 依赖 main）不算依赖
-                if set.output_dirs.contains(entry) || entry.starts_with(&project.build_dir) {
+                if set.output_dirs.contains(entry) {
                     continue;
                 }
                 let targets: Vec<DependencyTarget> = match owner_of(entry) {
@@ -1311,5 +1312,33 @@ mkdir -p "$out" && echo '{"path":":"}' > "$out/root.json"
         );
         assert!(files.contains(&real("tools/gen/build.gradle")), "{files:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_build_dir_resolves_to_longest_matching_module() {
+        let json = r#"[
+            {"name":"root","dir":"/w","buildDir":"/w/build","sourceSets":[
+                {"name":"main","srcDirs":[],"outputDirs":["/w/build/classes/java/main"],
+                 "classpath":["/w/build/sub/libs/sub.jar"]}]},
+            {"name":"sub","dir":"/w/sub","buildDir":"/w/build/sub","sourceSets":[
+                {"name":"main","srcDirs":[],"outputDirs":["/w/build/sub/classes/java/main"],
+                 "classpath":[]}]},
+            {"name":"app","dir":"/w/app","buildDir":"/w/app/build","sourceSets":[
+                {"name":"main","srcDirs":[],"outputDirs":["/w/app/build/classes/java/main"],
+                 "classpath":["/w/build/sub/libs/sub.jar"]}]}
+        ]"#;
+        let projects: Vec<GradleProject> = serde_json::from_str(json).unwrap();
+        let import = convert(projects);
+        let dep = |target, scope| Dependency { target, scope };
+        // Another module depending on `sub` must resolve to `sub`, not `root`.
+        assert_eq!(
+            import.modules[2].dependencies,
+            vec![dep(DependencyTarget::Module(ModuleId(1)), Scope::Compile)]
+        );
+        // `root` depending on `sub` must not skip `sub`'s artifact as its own build output.
+        assert_eq!(
+            import.modules[0].dependencies,
+            vec![dep(DependencyTarget::Module(ModuleId(1)), Scope::Compile)]
+        );
     }
 }
