@@ -722,6 +722,78 @@ members into each direct subclass and removes them from the base class. With
 `makeAbstract`, it keeps an abstract declaration and marks the base class abstract.
 Uses that would fail after push-down produce warnings with locations alongside the edit.
 
+### `java-analyzer/moveInfo` and `java-analyzer/move`
+
+Clients with a Move (F6) dialog use these requests. Both are declared in
+`capabilities.experimental`; the server is stateless and `move` recomputes against the
+current document, so it does not depend on `moveInfo` having been called. It supports
+moving a type, a static member, or a file to another package.
+
+Send a position on the element (its declaration or a reference) to `moveInfo`. The
+result contains only destinations the server can derive locally; it does not enumerate
+the workspace.
+
+```jsonc
+{
+  "kind": "type",                 // type | staticMember
+  "label": "app.Dog",             // Qualified name for a type; app.Dog.bark(int) for a member
+  "topLevel": true,               // The file's primary top-level type; false for secondary/nested types and members
+  "destinations": [
+    { "kind": "newFile", "id": "newFile", "name": "Dog" }
+  ]
+}
+```
+
+A type gets a `newFile` destination unless it is already the file's only top-level type
+with its own file name. A static member's `destinations` is always empty; `moveInfo`
+still returns a result. The client fills a class destination by searching with
+`workspace/symbol` and sends the qualified class name. A package destination is a
+dotted package name typed by the user, which may not exist yet. `moveInfo` never returns
+`class` or `package` entries. The client uses `topLevel` to decide whether to offer
+"Move to Package"; it is true only for the file's primary top-level type, the one named
+after the file or the only top-level type in it.
+
+Send the position, the element kind (required as a check) and the selected destination
+to `move`:
+
+```jsonc
+{
+  "textDocument": { "uri": "file:///w/src/app/Dog.java" },
+  "position": { "line": 4, "character": 16 },
+  "kind": "type",
+  "destination": { "kind": "newFile", "id": "newFile", "name": "Dog" }
+}
+```
+
+Destination kinds are `class` (`id` is the qualified class name, `name` is empty),
+`package` (`id` is the dotted package name, empty for the default package, `name` is
+empty) and `newFile` (`id` is `newFile`, `name` is the new file name without `.java`).
+`kind` must match the element at the caret, otherwise the response is an error. A
+`newFile` name must be a valid Java identifier and must not collide with a type in the
+package or a file in the directory; when the file is renamed, the type must not be
+public or used from another package, and the declaration stays package-private. Moving
+a type into another class adds it as a nested type, and a static member as a static
+member. Moving a type to itself or a descendant, an enum or annotation, a generic
+destination, or a destination with a name conflict is refused.
+
+The result's `edit` is an LSP `WorkspaceEdit`; `problems` uses the Extract Interface
+format. A package move reuses the file-move logic and adds a `RenameFile` operation, so
+the client must advertise `rename` in
+`capabilities.workspace.workspaceEdit.resourceOperations`. A new file uses `CreateFile`
+followed by `TextDocumentEdit` and requires `create`; without the resource operation
+the response contains only an error. The dialog's package move refuses fully-qualified
+references to the moved file's types, package-private types used from other files, and
+uses from other files when moving into the default package; it returns an error when a
+move cannot be rewritten safely. Users of `import old.*` receive an explicit import of
+the new class. The editor's `workspace/willRenameFiles` applies the same package and
+import rewrites without those checks, because the client moves the file regardless; it
+is best-effort and can leave a fully-qualified reference unchanged.
+
+References are rewritten in the same edit: static member qualifiers and static imports,
+and type qualifiers. Unreachable destinations, synchronized methods and other refusal
+reasons, plus uses that cannot be rewritten safely, are returned as warnings with
+locations.
+
 ## Debugging
 
 `java-analyzer dap` runs a Debug Adapter Protocol (DAP) adapter over standard input
