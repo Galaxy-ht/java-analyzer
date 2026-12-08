@@ -620,6 +620,11 @@ fn add_imports_for_nodes(
     }
     let scope = hir::TypeScope::class(db, target_class);
     let mut imports: Vec<String> = Vec::new();
+    let moved: Vec<ClassId> = nodes
+        .iter()
+        .filter_map(|node| ast::TypeDecl::cast((*node).clone()))
+        .filter_map(|decl| sema.class_of_decl(source_file, &decl))
+        .collect();
     for node in nodes {
         for name_ref in node.descendants().filter_map(ast::NameRef::cast) {
             let used = match sema.classify_name_ref(source_file, &name_ref) {
@@ -635,6 +640,12 @@ fn add_imports_for_nodes(
                 }
                 _ => continue,
             };
+            if moved
+                .iter()
+                .any(|&m| used == m || is_descendant_of(db, used, m))
+            {
+                continue;
+            }
             let simple = name_ref
                 .syntax()
                 .parent()
@@ -2023,6 +2034,23 @@ fn rewrite_type_refs(
                 db,
                 file,
                 TextEdit::replace(outer.syntax().text_range(), format!("{dest_expr}{suffix}")),
+            );
+            continue;
+        }
+        // `Outer.Inner.create()` / `Outer.Inner::new`: the qualified type is an expression.
+        if let Some(access) = node
+            .ancestors()
+            .filter_map(ast::FieldAccess::cast)
+            .find(|access| {
+                access
+                    .name_ref()
+                    .is_some_and(|name| name.syntax().text_range() == reference.range)
+            })
+        {
+            builder.add(
+                db,
+                file,
+                TextEdit::replace(access.syntax().text_range(), dest_expr),
             );
             continue;
         }

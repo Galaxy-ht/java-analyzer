@@ -1152,3 +1152,72 @@ class Outer {
         "{error:?}"
     );
 }
+
+#[test]
+fn nested_type_moved_to_a_new_file_rewrites_qualified_expressions() {
+    let fx = fixture(
+        r#"
+//- /app/Tree.java
+package app;
+public class Tree {
+    public enum Color { RED, BLACK }
+}
+//- /app/Same.java
+package app;
+class Same {
+    Object first() { return Tree.Color.RED; }
+}
+//- /c/User.java
+package c;
+import app.Tree;
+class User {
+    Object all() { return Tree.Color.values(); }
+}
+"#,
+    );
+    let position = at_in(&fx, "/app/Tree.java", "enum Color");
+    let (change, _) = crate::move_refactoring::move_edit(
+        &fx.db,
+        position,
+        &named_choice("newFile", "newFile", "Color"),
+        crate::MoveKind::Type,
+    )
+    .unwrap();
+    let applied = apply(&fx, &change);
+    let same = text(&applied, "/app/Same.java");
+    assert!(same.contains("return Color.RED;"), "{same}");
+    let user = text(&applied, "/c/User.java");
+    assert!(user.contains("import app.Color;"), "{user}");
+    assert!(user.contains("return Color.values();"), "{user}");
+}
+
+#[test]
+fn type_moved_into_a_class_does_not_import_itself() {
+    let fx = fixture(
+        r#"
+//- /app/Outer.java
+package app;
+public class Outer {
+    public static class Inner {
+        public static Inner create() { return new Inner(); }
+    }
+}
+//- /app/Target.java
+package app;
+public class Target {
+}
+"#,
+    );
+    let position = at_in(&fx, "/app/Outer.java", "class Inner");
+    let (change, _) = crate::move_refactoring::move_edit(
+        &fx.db,
+        position,
+        &choice("class", "app.Target"),
+        crate::MoveKind::Type,
+    )
+    .unwrap();
+    let applied = apply(&fx, &change);
+    let target = text(&applied, "/app/Target.java");
+    assert!(target.contains("class Inner"), "{target}");
+    assert!(!target.contains("import app.Outer.Inner;"), "{target}");
+}
