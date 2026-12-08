@@ -12,8 +12,8 @@ use std::{
 };
 
 use base_db::{
-    Dependency, DependencyTarget, LibraryData, LibraryId, ModuleData, ModuleId, Scope, SourceRoot,
-    SourceRootKind,
+    Dependency, DependencyTarget, JdkInfo, LibraryData, LibraryId, ModuleData, ModuleId, Scope,
+    SourceRoot, SourceRootKind,
 };
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -448,7 +448,8 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// 运行 Gradle 导出模型，返回 JSON 文本（各工程的模型组成的数组）。
-fn run_gradle(root: &Path) -> Result<String, String> {
+/// `jdk` 是导入流程已发现的 JDK，环境里没有默认 JDK 时拿它运行 Gradle。
+fn run_gradle(root: &Path, jdk: Option<&JdkInfo>) -> Result<String, String> {
     let tmp = std::env::temp_dir();
     let pid = std::process::id();
     let script = tmp.join(format!("java-analyzer-init-{pid}.gradle"));
@@ -471,7 +472,7 @@ fn run_gradle(root: &Path) -> Result<String, String> {
     } else {
         PathBuf::from("gradle")
     };
-    let java_home = gradle_java_home(root);
+    let java_home = gradle_java_home(root, jdk);
     let java_home = java_home.as_deref();
     let result = export(
         &program,
@@ -536,32 +537,63 @@ fn max_java_for_gradle(version: (u32, u32)) -> Option<u32> {
     )
 }
 
-/// 运行 Gradle 用的 `JAVA_HOME`：wrapper 的 Gradle 太旧、跑不了默认的 JDK（`JAVA_HOME` 或 `PATH` 上的
-/// `java`）时，换成装着的、它能运行的最高版本的 JDK；不用换或者找不到时为 `None`。工程或用户的
+/// 运行 Gradle 用的 `JAVA_HOME`。环境里有默认的 JDK（`JAVA_HOME` 或 `PATH` 上的 `java`）时沿用它：
+/// wrapper 的 Gradle 太旧、跑不了它时，换成装着的、它能运行的最高版本的 JDK；工程或用户的
 /// `gradle.properties` 用 `org.gradle.java.home` 指定了 JDK 时由 Gradle 自己处理。
-fn gradle_java_home(root: &Path) -> Option<PathBuf> {
-    let max = max_java_for_gradle(wrapper_gradle_version(root)?)?;
-    let user_home = std::env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".gradle")));
-    let pinned = [Some(root.to_path_buf()), user_home]
-        .into_iter()
-        .flatten()
-        .filter_map(|dir| std::fs::read_to_string(dir.join("gradle.properties")).ok())
-        .any(|text| {
-            text.lines()
-                .any(|line| line.trim_start().starts_with("org.gradle.java.home"))
-        });
-    if pinned {
-        return None;
+/// 环境里没有默认 JDK 时 gradlew 根本启动不了（错误文本还走 stdout，见 `export`），注入导入流程
+/// 已发现的 JDK（显式配置优先）；它跑不了这个 wrapper 时换装着的兼容 JDK。
+/// 不用注入或者找不到 JDK 时为 `None`。
+fn gradle_java_home(root: &Path, discovered: Option<&JdkInfo>) -> Option<PathBuf> {
+    let max = wrapper_gradle_version(root).and_then(max_java_for_gradle);
+    if crate::jdk::default_jdk().is_some() {
+        let user_home = std::env::var_os("GRADLE_USER_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".gradle")));
+        let pinned = [Some(root.to_path_buf()), user_home]
+            .into_iter()
+            .flatten()
+            .filter_map(|dir| std::fs::read_to_string(dir.join("gradle.properties")).ok())
+            .any(|text| {
+                text.lines()
+                    .any(|line| line.trim_start().starts_with("org.gradle.java.home"))
+            });
+        if pinned {
+            return None;
+        }
+        let max = max?;
+        let jdk = crate::jdk::jdk_at_most(max)?;
+        tracing::info!(
+            "Gradle 的版本最高只能运行在 Java {max} 上，导入时用 JDK {}: {}",
+            jdk.version,
+            jdk.home.display()
+        );
+        return Some(jdk.home);
     }
-    let jdk = crate::jdk::jdk_at_most(max)?;
+    // 没有默认 JDK：`org.gradle.java.home` 钉住的也只是 daemon 的 JVM，wrapper 启动仍需要 java，照常注入。
+    let jdk = bare_env_jdk(discovered, max, &crate::jdk::installed_jdks())?;
     tracing::info!(
-        "Gradle 的版本最高只能运行在 Java {max} 上，导入时用 JDK {}: {}",
+        "环境里没有 JAVA_HOME 和 java，Gradle 导入用 JDK {}: {}",
         jdk.version,
         jdk.home.display()
     );
     Some(jdk.home)
+}
+
+/// 没有默认 JDK 时的选择：已发现的 JDK（显式配置优先）能运行 wrapper 就用它；太新时换装着的、
+/// 不超过上限的最高版本，一个都没有时仍用已发现的，让 Gradle 报出真实的版本错误；没发现 JDK 时
+/// 只在装着的里面挑。上限未知（认不出 wrapper 版本）时不做版本限制。
+fn bare_env_jdk(
+    discovered: Option<&JdkInfo>,
+    max: Option<u32>,
+    installed: &[JdkInfo],
+) -> Option<JdkInfo> {
+    match discovered {
+        Some(jdk) if max.is_none_or(|m| jdk.version <= m) => Some(jdk.clone()),
+        Some(jdk) => max
+            .and_then(|m| crate::jdk::pick_at_most(installed, m))
+            .or(Some(jdk.clone())),
+        None => max.and_then(|m| crate::jdk::pick_at_most(installed, m)),
+    }
 }
 
 /// 运行一次导出（等 wrapper 锁时重试），读出模型。
@@ -598,13 +630,31 @@ fn export(
     if !result.status.success() {
         let _ = std::fs::remove_dir_all(output);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
+        // gradlew.bat 的启动错误（JAVA_HOME 没设置等）走 stdout：stderr 为空时取 stdout，
+        // 否则通知详情是空串，用户无从排查
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let detail: &str = if stderr.trim().is_empty() {
+            stdout.as_ref()
+        } else {
+            stderr.as_ref()
+        };
+        let tail: Vec<&str> = detail.lines().rev().take(15).collect();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
-        return Err(base_db::tr!(
+        let mut message = base_db::tr!(
             "Gradle 导入失败:\n{}",
             "Gradle import failed:\n{}",
             tail.join("\n")
-        ));
+        );
+        if detail.contains("JAVA_HOME is not set")
+            || detail.contains("JAVA_HOME is set to an invalid directory")
+        {
+            message.push('\n');
+            message.push_str(&base_db::tr!(
+                "提示：把 JAVA_HOME 设成能运行这个 Gradle 版本的 JDK，或在 java-analyzer.toml 里配置 [jdk] home。",
+                "Hint: point JAVA_HOME at a JDK that can run this Gradle version, or set [jdk] home in java-analyzer.toml."
+            ));
+        }
+        return Err(message);
     }
     let json = read_model_dir(output).map_err(|e| {
         base_db::tr!(
@@ -911,7 +961,8 @@ pub fn cache_file(root: &Path) -> Option<PathBuf> {
 }
 
 /// 导入 Gradle 工程。`allow_run` 为假时只使用缓存，不调用 Gradle。
-pub fn import(root: &Path, allow_run: bool) -> Option<GradleImport> {
+/// `jdk` 是导入流程已发现的 JDK（显式配置优先），环境里没有默认 JDK 时拿它运行 Gradle。
+pub fn import(root: &Path, allow_run: bool, jdk: Option<&JdkInfo>) -> Option<GradleImport> {
     let cache_file = cache_file(root);
 
     let cached = cache_file
@@ -919,7 +970,7 @@ pub fn import(root: &Path, allow_run: bool) -> Option<GradleImport> {
         .and_then(|path| std::fs::read_to_string(path).ok());
     let (json, from_cache) = match cached {
         Some(json) => (json, true),
-        None if allow_run => match run_gradle(root) {
+        None if allow_run => match run_gradle(root, jdk) {
             Ok(json) => (json, false),
             Err(message) => {
                 return Some(GradleImport {
@@ -1021,6 +1072,78 @@ mod tests {
         assert!(!waited_for_wrapper_lock("FAILURE: Build failed with an exception.\n* What went wrong:\nCould not resolve all dependencies"));
     }
 
+    /// 没有默认 JDK 时的选择：已发现的优先，太新换装着的兼容版本，都没有仍用已发现的
+    #[test]
+    fn bare_env_jdk_selection() {
+        let jdk = |version: u32| JdkInfo {
+            home: PathBuf::from(format!("/jdk{version}")),
+            version,
+            src_zip: None,
+        };
+        let jdk11 = jdk(11);
+        let jdk17 = jdk(17);
+        let jdk25 = jdk(25);
+        let installed = vec![jdk11.clone(), jdk17.clone(), jdk25.clone()];
+        let version = |jdk: Option<JdkInfo>| jdk.map(|j| j.version);
+        // 已发现的能运行 wrapper：用它（显式配置的 11 优先于装着的更高版本）
+        assert_eq!(
+            version(bare_env_jdk(Some(&jdk11), Some(18), &installed)),
+            Some(11)
+        );
+        assert_eq!(
+            version(bare_env_jdk(Some(&jdk17), Some(18), &installed)),
+            Some(17)
+        );
+        // 上限未知：不做版本限制
+        assert_eq!(
+            version(bare_env_jdk(Some(&jdk25), None, &installed)),
+            Some(25)
+        );
+        // 已发现的太新：换装着的兼容最高版本
+        assert_eq!(
+            version(bare_env_jdk(Some(&jdk25), Some(18), &installed)),
+            Some(17)
+        );
+        // 没有兼容的装着 JDK：仍用已发现的，让 Gradle 报版本错误
+        assert_eq!(version(bare_env_jdk(Some(&jdk25), Some(8), &[])), Some(25));
+        // 没发现 JDK：只在装着的里面挑
+        assert_eq!(version(bare_env_jdk(None, Some(18), &installed)), Some(17));
+        assert_eq!(version(bare_env_jdk(None, Some(8), &installed)), None);
+        assert_eq!(version(bare_env_jdk(None, None, &installed)), None);
+    }
+
+    /// gradlew 的启动错误走 stdout：stderr 为空时详情取 stdout，并给出 JAVA_HOME 提示
+    #[test]
+    fn failure_details_fall_back_to_stdout() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("ja-gradle-stdout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let error =
+            "ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.";
+        let script = if cfg!(windows) {
+            root.join("gradlew.bat")
+        } else {
+            root.join("gradlew")
+        };
+        let mut file = std::fs::File::create(&script).unwrap();
+        if cfg!(windows) {
+            write!(file, "@echo off\r\necho {error}\r\nexit /b 1\r\n").unwrap();
+        } else {
+            write!(file, "#!/bin/sh\necho \"{error}\"\nexit 1\n").unwrap();
+        }
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let err = run_gradle(&root, None).unwrap_err();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("JAVA_HOME is not set"), "{err}");
+        assert!(err.contains("java-analyzer.toml"), "{err}");
+    }
+
     #[test]
     fn export_disables_configure_on_demand() {
         assert_eq!(CONFIGURE_ALL, "-Dorg.gradle.configureondemand=false");
@@ -1049,7 +1172,7 @@ mkdir -p "$out" && echo '{"path":":"}' > "$out/root.json"
         )
         .unwrap();
         std::fs::set_permissions(&gradlew, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let json = run_gradle(&root);
+        let json = run_gradle(&root, None);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(
             json.unwrap().replace(char::is_whitespace, ""),

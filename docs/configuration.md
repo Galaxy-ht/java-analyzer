@@ -136,8 +136,10 @@ set `preview = true`.
   Unresolved dependencies are recorded for workspace linking, while resolved dependencies
   remain on the class path. The cached model is reused when the build files are unchanged.
   - When an older wrapper cannot run on the JDK from `JAVA_HOME` or `java` on `PATH`, the
-    importer tries the newest installed JDK that can run it. Gradle handles
-    `org.gradle.java.home` from project or user `gradle.properties` itself.
+    importer tries the newest installed JDK that can run it. With neither `JAVA_HOME` nor
+    `java` on `PATH`, the wrapper cannot start at all; the importer then runs Gradle on the
+    JDK it discovered for the workspace, preferring an explicitly configured one. Gradle
+    handles `org.gradle.java.home` from project or user `gradle.properties` itself.
   - Projects from `includeBuild(...)` are imported as modules. Dependencies with substituted
     coordinates point to those modules' sources, and changes to included build files trigger
     a reimport.

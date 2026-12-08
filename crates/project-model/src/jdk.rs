@@ -129,22 +129,42 @@ pub fn select_jdk(configured: Option<&Path>, wanted: Option<u32>) -> Option<JdkI
     chosen
 }
 
-/// 运行只支持到 Java `max` 的工具（旧版 Gradle）时用的 JDK：默认的 JDK（`JAVA_HOME`，没有设置时
-/// `PATH` 上的 `java` 所在的 JDK）不超过 `max` 时为 `None`，不用换；否则在装着的 JDK 里取不超过 `max`
-/// 的最高版本（完整的 JDK 优先），一个都没有时也为 `None`。认不出默认的 JDK 时不换。
-pub fn jdk_at_most(max: u32) -> Option<JdkInfo> {
-    let default = match std::env::var_os("JAVA_HOME") {
+/// 默认的 JDK：`JAVA_HOME`，没有设置时 `PATH` 上的 `java` 所在的 JDK。
+pub fn default_jdk() -> Option<JdkInfo> {
+    match std::env::var_os("JAVA_HOME") {
         Some(home) => inspect(Path::new(&home)),
         None => path_java_home().and_then(|home| inspect(&home)),
-    }?;
-    if default.version <= max {
-        return None;
     }
+}
+
+/// 运行只支持到 Java `max` 的工具（旧版 Gradle）时用的 JDK：默认的 JDK 不超过 `max` 时为 `None`，
+/// 不用换；超过时——以及根本没有默认 JDK（`JAVA_HOME` 没设置、`PATH` 上也没有 `java`，gradlew
+/// 这类工具启动不了）时——在装着的 JDK 里取不超过 `max` 的最高版本（完整的 JDK 优先），
+/// 一个都没有时也为 `None`。
+pub fn jdk_at_most(max: u32) -> Option<JdkInfo> {
+    if let Some(default) = default_jdk() {
+        if default.version <= max {
+            return None;
+        }
+    }
+    pick_at_most(&installed_jdks(), max)
+}
+
+/// 系统里装着的 JDK（常见安装位置，不含 `JAVA_HOME`）。
+pub fn installed_jdks() -> Vec<JdkInfo> {
     candidate_homes()
         .iter()
         .filter_map(|home| inspect(home))
+        .collect()
+}
+
+/// 在装着的 JDK 里取不超过 `max` 的最高版本，完整的 JDK 优先。
+pub fn pick_at_most(installed: &[JdkInfo], max: u32) -> Option<JdkInfo> {
+    installed
+        .iter()
         .filter(|jdk| jdk.version <= max)
         .max_by_key(|jdk| (jdk.version, has_javac(&jdk.home)))
+        .cloned()
 }
 
 /// `PATH` 上的 `java` 所在的 JDK 目录（解开符号链接后 `bin/` 的上一级）。
@@ -395,6 +415,27 @@ mod tests {
             pick_jdk(None, with_jre, Some(7)).map(|jdk| jdk.home),
             Some(jdk8.home.clone())
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pick_at_most_takes_newest_fitting_jdk() {
+        let root = temp_root("at-most");
+        let jdk8 = fake_jdk(&root, "jdk8", "1.8.0_392", true);
+        let jdk11 = fake_jdk(&root, "jdk11", "11.0.32", true);
+        let jdk17 = fake_jdk(&root, "jdk17", "17.0.20", true);
+        let jdk25 = fake_jdk(&root, "jdk25", "25", true);
+        let installed = vec![jdk8, jdk11, jdk17.clone(), jdk25];
+        assert_eq!(
+            pick_at_most(&installed, 18).map(|jdk| jdk.home),
+            Some(jdk17.home)
+        );
+        assert_eq!(
+            pick_at_most(&installed, 11).map(|jdk| jdk.version),
+            Some(11)
+        );
+        assert_eq!(pick_at_most(&installed, 7), None);
+        assert_eq!(pick_at_most(&[], 18), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

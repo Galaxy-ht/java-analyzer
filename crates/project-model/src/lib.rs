@@ -606,7 +606,7 @@ fn load_root(root: &Path, options: &LoadOptions) -> LoadedProject {
         }
     } else if gradle::is_gradle_root(root) {
         build_files.extend(gradle::build_files(root));
-        match gradle::import(root, options.gradle_allow_run) {
+        match gradle::import(root, options.gradle_allow_run, jdk.as_ref()) {
             Some(import) if !import.modules.is_empty() => {
                 messages.extend(import.messages);
                 unresolved = import.unresolved;
